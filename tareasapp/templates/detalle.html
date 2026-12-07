@@ -73,9 +73,9 @@
 
 <div class="container">
     <h2>Detalle de Tarea</h2>
-    
+
     <div id="loading" class="mensaje">Cargando detalles...</div>
-    
+
     <div id="detalle-content" style="display: none;">
         <div class="task-detail">
             <h3 id="task-titulo" style="color: #202124; margin-bottom: 0.5rem;"></h3>
@@ -83,38 +83,98 @@
             <p id="task-descripcion" style="background: #f8f9fa; padding: 0.8rem; border-radius: 6px; color: #5f6368;"></p>
             <p style="margin-top: 1rem;"><strong>Estado:</strong> <span id="task-estado" class="badge"></span></p>
         </div>
-        <a href="/" class="btn">Volver al inicio</a>
+        <a href="/inicio/" class="btn">Volver al inicio</a>
     </div>
 
     <div id="mensaje-error" class="mensaje" style="display: none; color: #d93025;">No se pudo cargar la tarea.</div>
 </div>
 
 <script>
-    document.addEventListener("DOMContentLoaded", async function() {
-        const token = localStorage.getItem('token');
-        if (!token) {
-            window.location.href = '/login/';
-            return;
+    function getCookie(name) {
+        let cookieValue = null;
+        if (document.cookie && document.cookie !== '') {
+            const cookies = document.cookie.split(';');
+            for (let i = 0; i < cookies.length; i++) {
+                const cookie = cookies[i].trim();
+                if (cookie.substring(0, name.length + 1) === (name + '=')) {
+                    cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+                    break;
+                }
+            }
         }
+        return cookieValue;
+    }
 
-        
-        const pathSegments = window.location.pathname.split('/');
-        const tareaId = pathSegments[pathSegments.length - 2] || pathSegments[pathSegments.length - 1];
+    async function refrescarAccessToken() {
+        const refresh = localStorage.getItem('refresh_token');
+        if (!refresh) return null;
+        try {
+            const res = await fetch('/api/auth/refresh/', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': getCookie('csrftoken') || ''
+                },
+                body: JSON.stringify({ refresh })
+            });
+            if (!res.ok) return null;
+            const data = await res.json();
+            if (data.access) {
+                localStorage.setItem('access_token', data.access);
+                if (data.refresh) localStorage.setItem('refresh_token', data.refresh);
+                return data.access;
+            }
+        } catch (e) {
+            return null;
+        }
+        return null;
+    }
+
+    async function fetchConJWT(url, options = {}, reintento = true) {
+        const access = localStorage.getItem('access_token');
+        const headers = Object.assign({}, options.headers || {});
+        if (access) headers['Authorization'] = `Bearer ${access}`;
+
+        let response = await fetch(url, Object.assign({}, options, {
+            credentials: 'same-origin',
+            headers
+        }));
+
+        if (response.status === 401 && reintento) {
+            const nuevoAccess = await refrescarAccessToken();
+            if (nuevoAccess) {
+                headers['Authorization'] = `Bearer ${nuevoAccess}`;
+                response = await fetch(url, Object.assign({}, options, {
+                    credentials: 'same-origin',
+                    headers
+                }));
+            }
+        }
+        return response;
+    }
+
+    document.addEventListener("DOMContentLoaded", async function () {
+        const tareaId = "{{ id }}";
 
         try {
-            const response = await fetch(`/api/v1/tareas/${tareaId}/`, {
+            const response = await fetchConJWT(`/api/v1/tareas/${tareaId}/`, {
                 method: 'GET',
                 headers: {
-                    'Authorization': 'Token ' + token.trim(),
                     'Content-Type': 'application/json'
                 }
             });
+
+            if (response.status === 401) {
+                window.location.href = '/login/?motivo=sesion_revocada';
+                return;
+            }
 
             if (response.ok) {
                 const tarea = await response.json();
                 document.getElementById('task-titulo').innerText = tarea.titulo;
                 document.getElementById('task-descripcion').innerText = tarea.descripcion || 'Sin descripción';
-                
+
                 const estadoBadge = document.getElementById('task-estado');
                 if (tarea.completada) {
                     estadoBadge.innerText = 'Completada';

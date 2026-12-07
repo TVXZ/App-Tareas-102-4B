@@ -6,10 +6,11 @@
     <title>Cerrar/Eliminar Ticket - HelpDesk</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-        body { background-color: #f4f6f9; height: 100vh; display: flex; justify-content: center; align-items: center; }
+        body { background-color: #f4f6f9; height: 100vh; display: flex; justify-content: center; align-items: center; padding: 16px; }
         .card { background: white; padding: 35px; border-radius: 10px; width: 100%; max-width: 450px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); text-align: center; }
         h2 { font-size: 1.4rem; color: #1e293b; margin-bottom: 12px; }
         p { color: #64748b; font-size: 0.95rem; margin-bottom: 25px; }
+        .error-box { margin-bottom: 15px; padding: 10px 12px; background-color: #fee2e2; color: #b91c1c; border-radius: 6px; font-size: 0.88rem; display: none; }
         .actions { display: flex; justify-content: center; gap: 12px; }
         .btn { padding: 10px 20px; border-radius: 6px; text-decoration: none; font-weight: 600; border: none; cursor: pointer; font-size: 0.9rem; }
         .btn-danger { background-color: #ef4444; color: white; }
@@ -20,29 +21,99 @@
     <div class="card">
         <h2>¿Eliminar esta Incidencia?</h2>
         <p>Esta acción eliminará el ticket de soporte de la base de datos de forma permanente.</p>
+        <div id="errorBox" class="error-box"></div>
 
         <div class="actions">
-            <a href="/" class="btn btn-secondary">Cancelar</a>
+            <a href="/inicio/" class="btn btn-secondary">Cancelar</a>
             <button id="btnConfirmar" class="btn btn-danger">Confirmar Eliminación</button>
         </div>
     </div>
 
     <script>
-        const token = localStorage.getItem('token');
-        if (!token) window.location.href = '/login/';
+        function getCookie(name) {
+            let cookieValue = null;
+            if (document.cookie && document.cookie !== '') {
+                const cookies = document.cookie.split(';');
+                for (let i = 0; i < cookies.length; i++) {
+                    const cookie = cookies[i].trim();
+                    if (cookie.substring(0, name.length + 1) === (name + '=')) {
+                        cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+                        break;
+                    }
+                }
+            }
+            return cookieValue;
+        }
+
+        async function refrescarAccessToken() {
+            const refresh = localStorage.getItem('refresh_token');
+            if (!refresh) return null;
+            try {
+                const res = await fetch('/api/auth/refresh/', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': getCookie('csrftoken') || ''
+                    },
+                    body: JSON.stringify({ refresh })
+                });
+                if (!res.ok) return null;
+                const data = await res.json();
+                if (data.access) {
+                    localStorage.setItem('access_token', data.access);
+                    if (data.refresh) localStorage.setItem('refresh_token', data.refresh);
+                    return data.access;
+                }
+            } catch (e) {
+                return null;
+            }
+            return null;
+        }
+
+        async function fetchConJWT(url, options = {}, reintento = true) {
+            const access = localStorage.getItem('access_token');
+            const headers = Object.assign({}, options.headers || {});
+            if (access) headers['Authorization'] = `Bearer ${access}`;
+
+            let response = await fetch(url, Object.assign({}, options, {
+                credentials: 'same-origin',
+                headers
+            }));
+
+            if (response.status === 401 && reintento) {
+                const nuevoAccess = await refrescarAccessToken();
+                if (nuevoAccess) {
+                    headers['Authorization'] = `Bearer ${nuevoAccess}`;
+                    response = await fetch(url, Object.assign({}, options, {
+                        credentials: 'same-origin',
+                        headers
+                    }));
+                }
+            }
+            return response;
+        }
 
         const ticketId = "{{ id }}";
 
         document.getElementById('btnConfirmar').addEventListener('click', async () => {
-            const res = await fetch(`/api/v1/tareas/${ticketId}/`, {
+            const errorBox = document.getElementById('errorBox');
+            errorBox.style.display = 'none';
+
+            const res = await fetchConJWT(`/api/v1/tareas/${ticketId}/`, {
                 method: 'DELETE',
-                headers: { 'Authorization': `Token ${token}` }
+                headers: {
+                    'X-CSRFToken': getCookie('csrftoken') || ''
+                }
             });
 
             if (res.ok) {
-                window.location.href = '/';
+                window.location.href = '/inicio/';
+            } else if (res.status === 401) {
+                window.location.href = '/login/?motivo=sesion_revocada';
             } else {
-                alert('Error al eliminar la incidencia.');
+                errorBox.innerText = 'Error al eliminar la incidencia.';
+                errorBox.style.display = 'block';
             }
         });
     </script>

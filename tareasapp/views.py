@@ -3,7 +3,10 @@ from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.shortcuts import redirect, render
 from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt
 from rest_framework import status, viewsets
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -24,36 +27,31 @@ def _obtener_ip(request):
 
 def _validar_sesion_jwt_activa(request):
     """
-    Si la petición viene con Bearer JWT, verifica que su jti siga activo y no expirado
-    en la tabla SesionUsuario de MySQL.
+    Exige cabecera Authorization: Bearer <access_token> y verifica que su jti
+    siga activo y vigente en la tabla SesionUsuario de MySQL.
+    Siempre lanza AuthenticationFailed (HTTP 401) si no es válido.
     """
     auth_header = request.META.get("HTTP_AUTHORIZATION", "")
     if not auth_header.startswith("Bearer "):
-        return True, None
+        raise AuthenticationFailed(
+            "Debes enviar un Access Token en la cabecera 'Authorization: Bearer <token>'."
+        )
 
     raw_token = auth_header.split(" ", 1)[1].strip()
     if not raw_token:
-        return False, Response(
-            {"error": "Token de acceso ausente o mal formado.", "codigo": "token_ausente"},
-            status=status.HTTP_401_UNAUTHORIZED,
-        )
+        raise AuthenticationFailed("Token de acceso ausente o mal formado.")
 
     try:
         token = AccessToken(raw_token)
     except TokenError as exc:
         mensaje = str(exc).lower()
-        codigo = "token_vencido" if "expired" in mensaje else "token_invalido"
-        detalle = (
-            "El Access Token ha expirado. Renuévalo usando tu Refresh Token."
-            if codigo == "token_vencido"
-            else "El Access Token es inválido o está mal formado."
-        )
-        return False, Response(
-            {"error": detalle, "codigo": codigo},
-            status=status.HTTP_401_UNAUTHORIZED,
-        )
+        if "expired" in mensaje:
+            raise AuthenticationFailed(
+                "El Access Token ha expirado. Renuévalo usando tu Refresh Token."
+            )
+        raise AuthenticationFailed("El Access Token es inválido o está mal formado.")
 
-    jti = token.get("jti")
+    jti = str(token.get("jti"))
     user_id = token.get("user_id")
     sesion = SesionUsuario.objects.filter(
         jti_access=jti,
@@ -61,18 +59,14 @@ def _validar_sesion_jwt_activa(request):
     ).first()
 
     if not sesion or not sesion.esta_vigente():
-        return False, Response(
-            {
-                "error": "La sesión asociada a este token fue cerrada, revocada o expiró.",
-                "codigo": "sesion_invalida",
-            },
-            status=status.HTTP_401_UNAUTHORIZED,
+        raise AuthenticationFailed(
+            "La sesión asociada a este token fue cerrada, revocada o expiró."
         )
 
-    return True, None
 
-
+@method_decorator(csrf_exempt, name="dispatch")
 class LoginJWTView(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
 
     def post(self, request):
@@ -116,7 +110,6 @@ class LoginJWTView(APIView):
         )
         expira_en = ahora + refresh_lifetime
 
-        # Sesión persistente en Django (se mantiene tras cerrar pestaña/navegador)
         login(request, user)
         request.session.set_expiry(int(refresh_lifetime.total_seconds()))
         request.session.save()
@@ -151,7 +144,9 @@ class LoginJWTView(APIView):
         )
 
 
+@method_decorator(csrf_exempt, name="dispatch")
 class RefreshJWTView(APIView):
+    authentication_classes = []
     permission_classes = [AllowAny]
 
     def post(self, request):
@@ -198,7 +193,6 @@ class RefreshJWTView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
-        # Rotación del Refresh Token si está habilitada en SIMPLE_JWT
         rotar = settings.SIMPLE_JWT.get("ROTATE_REFRESH_TOKENS", False)
         blacklist_after = settings.SIMPLE_JWT.get("BLACKLIST_AFTER_ROTATION", False)
 
@@ -241,6 +235,7 @@ class RefreshJWTView(APIView):
         )
 
 
+@method_decorator(csrf_exempt, name="dispatch")
 class LogoutRevocarSesionView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -261,7 +256,6 @@ class LogoutRevocarSesionView(APIView):
             except TokenError:
                 pass
 
-        # Revocar sesión asociada al Access Token actual o a la sesión del usuario
         auth_header = request.META.get("HTTP_AUTHORIZATION", "")
         if auth_header.startswith("Bearer "):
             try:
@@ -291,6 +285,7 @@ class SesionesUsuarioListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        _validar_sesion_jwt_activa(request)
         sesiones = SesionUsuario.objects.filter(usuario=request.user)
         data = [
             {
@@ -318,10 +313,8 @@ class TareaViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def initial(self, request, *args, **kwargs):
+        _validar_sesion_jwt_activa(request)
         super().initial(request, *args, **kwargs)
-        valida, respuesta_error = _validar_sesion_jwt_activa(request)
-        if not valida:
-            self.permission_denied(request, message=respuesta_error.data.get("error"))
 
 
 @sesion_requerida_html
